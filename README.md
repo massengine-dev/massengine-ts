@@ -29,7 +29,7 @@ await client.ingest("acme-prod", [
   },
 ]);
 
-// 2. Dense vector search with rich metadata filter operators
+// 2. Dense vector search with rich metadata filter operators ($eq/$ne/$in/$nin/$gt/$gte/$lt/$lte/$contains + $and/$or/$nor)
 const { hits } = await client.search({
   tenant: "acme-prod",
   vector: [0.12, -0.44, 0.88, 0.05],
@@ -39,6 +39,7 @@ const { hits } = await client.search({
     department: { $in: ["security", "legal"] },
     clearance: { $gte: 2 },
     tags: { $contains: "soc2" },
+    $nor: [{ status: "archived" }],
   },
 });
 
@@ -66,7 +67,13 @@ console.log(usage);
 Create isolated databases within a tenant and scope operations using a database name (pass `tenant = ""` when authenticating with a tenant-scoped `mk_...` key):
 
 ```ts
-await client.createDatabase("", { database: "analytics", data_type: "int8" });
+await client.createDatabase("", {
+  database: "analytics",
+  data_type: "int8",
+  ttl_days: 30,
+  time_bucket_days: 1,
+  append_only: true,
+});
 
 await client.ingest("", [{ id: "event-1", vector: [0.1, 0.2, 0.3, 0.4] }], "analytics");
 

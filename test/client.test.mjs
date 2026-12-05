@@ -15,7 +15,7 @@ test("MassEngineClient self-contained lifecycle and User-Agent", async () => {
   const pkg = JSON.parse(
     fs.readFileSync(path.join(__dirname, "../package.json"), "utf8")
   );
-  assert.equal(pkg.version, "1.2.0");
+  assert.equal(pkg.version, "1.2.1");
 
   const server = http.createServer(async (req, res) => {
     seenUserAgent = req.headers["user-agent"] || "";
@@ -117,7 +117,7 @@ test("MassEngineClient self-contained lifecycle and User-Agent", async () => {
 
     const h = await admin.health();
     assert.equal(h.status, "ok");
-    assert.equal(seenUserAgent, "massengine-ts/1.2.0");
+    assert.equal(seenUserAgent, "massengine-ts/1.2.1");
 
     const quota = await admin.setTenantQuota("acme", {
       plan: "pro",
@@ -792,6 +792,91 @@ test("Admin & tenant management endpoints and createDatabase 1-arg overload", as
     assert.equal((await admin.flush()).flushed, true);
     assert.equal((await admin.compact()).compacted, true);
     assert.equal(await admin.deleteTenant("acme"), 3);
+  } finally {
+    server.close();
+  }
+});
+
+test("v1.2.1 API parity: default baseUrl, TTL database config, doc_id/no_ttl, effort, batch_size", async () => {
+  const defaultClient = new MassEngineClient();
+  assert.equal(defaultClient.baseUrl, "http://localhost:8080");
+
+  let gotDbBody = null;
+  let gotImportUrl = "";
+  let gotImportDocs = 0;
+  let gotSearchBody = null;
+
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks).toString("utf8");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (req.method === "POST" && req.url === "/v1/databases") {
+      gotDbBody = JSON.parse(raw);
+      return res.end(
+        JSON.stringify({
+          database: {
+            tenant: "default",
+            database: gotDbBody.database,
+            ttl_days: gotDbBody.ttl_days,
+            time_bucket_days: gotDbBody.time_bucket_days,
+            append_only: gotDbBody.append_only,
+            int_ids: true,
+            doc_count: 0,
+          },
+        })
+      );
+    }
+    if (req.method === "POST" && req.url.startsWith("/v1/import")) {
+      gotImportUrl = req.url;
+      const lines = raw.trim().split("\n").filter(Boolean);
+      gotImportDocs = lines.length;
+      return res.end(JSON.stringify({ imported: gotImportDocs }));
+    }
+    if (req.method === "POST" && req.url === "/v1/search") {
+      gotSearchBody = JSON.parse(raw);
+      return res.end(JSON.stringify({ hits: [{ id: "1", doc_id: 42, score: 0.99, shard: 0 }] }));
+    }
+    res.end("{}");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  try {
+    const cli = new MassEngineClient({ baseUrl: `http://127.0.0.1:${port}`, apiKey: "mk_test" });
+    const db = await cli.createDatabase({
+      database: "events",
+      data_type: "int8",
+      ttl_days: 30,
+      time_bucket_days: 1,
+      append_only: true,
+    });
+    assert.equal(db.ttl_days, 30);
+    assert.equal(db.time_bucket_days, 1);
+    assert.equal(db.append_only, true);
+    assert.equal(db.int_ids, true);
+
+    const imported = await cli.importTenant(
+      "",
+      [
+        { doc_id: 42, vector: [1, 0], no_ttl: true },
+        { id: "pinned-str", vector: [0, 1], no_ttl: true },
+      ],
+      { database: "events", batchSize: 500 }
+    );
+    assert.equal(imported, 2);
+    assert.ok(gotImportUrl.includes("database=events"));
+    assert.ok(gotImportUrl.includes("batch_size=500"));
+
+    await assert.rejects(() => cli.ingest("", [{ vector: [1, 0] }]), /doc_id/i);
+    await assert.rejects(
+      () => cli.importTenant("", [{ id: "x", vector: [1, 0] }], { batchSize: 5000 }),
+      /batch_size/i
+    );
+
+    await cli.search({ vector: [1, 0], k: 5, effort: 50 });
+    assert.equal(gotSearchBody.effort, 50);
+    await assert.rejects(() => cli.search({ vector: [1, 0], k: 5, effort: 101 }), /effort/i);
   } finally {
     server.close();
   }
