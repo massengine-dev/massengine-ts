@@ -15,7 +15,7 @@ test("MassEngineClient self-contained lifecycle and User-Agent", async () => {
   const pkg = JSON.parse(
     fs.readFileSync(path.join(__dirname, "../package.json"), "utf8")
   );
-  assert.equal(pkg.version, "1.2.1");
+  assert.equal(pkg.version, "1.2.2");
 
   const server = http.createServer(async (req, res) => {
     seenUserAgent = req.headers["user-agent"] || "";
@@ -117,7 +117,7 @@ test("MassEngineClient self-contained lifecycle and User-Agent", async () => {
 
     const h = await admin.health();
     assert.equal(h.status, "ok");
-    assert.equal(seenUserAgent, "massengine-ts/1.2.1");
+    assert.equal(seenUserAgent, "massengine-ts/1.2.2");
 
     const quota = await admin.setTenantQuota("acme", {
       plan: "pro",
@@ -877,6 +877,84 @@ test("v1.2.1 API parity: default baseUrl, TTL database config, doc_id/no_ttl, ef
     await cli.search({ vector: [1, 0], k: 5, effort: 50 });
     assert.equal(gotSearchBody.effort, 50);
     await assert.rejects(() => cli.search({ vector: [1, 0], k: 5, effort: 101 }), /effort/i);
+
+    // Security & parity audit v1.2.2 checks
+    assert.equal(cli._headers, undefined);
+    assert.equal(cli._requestJson, undefined);
+    for (const badBase of [
+      "http://localhost:8080?",
+      "http://localhost:8080#",
+      "http://localhost:8080\\bad",
+      "http://:8080",
+      "http://localhost:8080/v1/../admin",
+    ]) {
+      assert.throws(() => new MassEngineClient({ baseUrl: badBase }), TypeError);
+    }
+    assert.throws(() => new MassEngineClient({ baseUrl: "http://127.0.0.1:8080", fetch: "not-a-fn" }), TypeError);
+    await assert.rejects(
+      () => cli.search({ vector: [1, 0], k: 5, metadata_filter: { bad: Number.NaN } }),
+      /NaN/i
+    );
+    await assert.rejects(
+      () => cli.setTenantQuota("acme", { max_qps: Number.POSITIVE_INFINITY }),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.search({ vector: [1, 0], k: 5, min_doc_id: 2 ** 44 }),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.ingest("acme", []),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.ingest("acme", [{ id: "no-vec" }]),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.ingest("acme", [{ doc_id: 2 ** 44, vector: [1, 0] }]),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.ingest("acme", [{ id: "x", vector: [1e20, 0] }]),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.createDatabase("acme", { database: "d", ttl_days: 70000 }),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.createDatabase("acme", { database: "d", time_bucket_days: 3651 }),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.search({ vector: [1, 0], k: 0 }),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.search({ vector: [1, 0], k: 1001 }),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.search({ vector: [1, 0], k: 5, offset: 10001 }),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.patchDoc("acme", "d1", { category: -1 }),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.batchGetDocs("acme", []),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.createTenantKey("acme", " mk_bad"),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.revokeTenantKey("acme", ""),
+      TypeError
+    );
   } finally {
     server.close();
   }

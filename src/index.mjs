@@ -1,10 +1,37 @@
-const SDK_VERSION = "1.2.1";
+const SDK_VERSION = "1.2.2";
 const USER_AGENT = `massengine-ts/${SDK_VERSION}`;
 const DEFAULT_BASE_URL = "http://localhost:8080";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES = 64 * 1024;
 const MAX_SPARSE_TERMS = 65536;
+const MAX_DOC_ID = 8796093022206; // (2 ** 43) - 2
+const MAX_COORD_ABS = 1e15;
+const MAX_BATCH_SEARCH_SIZE = 4096;
+const MAX_BATCH_GET_SIZE = 1000;
+
+function stringifyStrictJson(val) {
+  return JSON.stringify(val, (_k, v) => {
+    if (typeof v === "number" && !Number.isFinite(v)) {
+      throw new TypeError("JSON payload must not contain NaN or Infinity");
+    }
+    return v;
+  });
+}
+
+function checkIntInRange(val, label, lo, hi = undefined) {
+  if (typeof val !== "number" || !Number.isSafeInteger(val) || val < lo || (hi !== undefined && val > hi)) {
+    throw new TypeError(
+      hi !== undefined ? `${label} must be an integer between ${lo} and ${hi}` : `${label} must be a non-negative integer`
+    );
+  }
+}
+
+function checkBoolean(val, label) {
+  if (typeof val !== "boolean") {
+    throw new TypeError(`${label} must be a boolean`);
+  }
+}
 
 function esc(segment) {
   if (
@@ -84,8 +111,8 @@ function validateFiniteNumbers(arr, label) {
     throw new TypeError(`${label} must be an array of finite numbers`);
   }
   for (const v of arr) {
-    if (typeof v !== "number" || !Number.isFinite(v)) {
-      throw new TypeError(`${label} must contain only finite numbers`);
+    if (typeof v !== "number" || !Number.isFinite(v) || Math.abs(v) > MAX_COORD_ABS) {
+      throw new TypeError(`${label} must contain only finite numbers within bounds`);
     }
   }
 }
@@ -110,8 +137,8 @@ function validateSparsePair(indices, values) {
 }
 
 function validateDocIdInt(docId) {
-  if (typeof docId !== "number" || !Number.isSafeInteger(docId) || docId < 0) {
-    throw new TypeError("doc_id must be a non-negative safe integer");
+  if (typeof docId !== "number" || !Number.isSafeInteger(docId) || docId < 0 || docId > MAX_DOC_ID) {
+    throw new TypeError(`doc_id must be a safe integer in [0, ${MAX_DOC_ID}]`);
   }
 }
 
@@ -131,8 +158,8 @@ function resolveImportOptions(optionOrDb) {
 }
 
 function validateDocs(docs) {
-  if (!Array.isArray(docs)) {
-    throw new TypeError("docs must be an array");
+  if (!Array.isArray(docs) || docs.length === 0) {
+    throw new TypeError("docs must be a non-empty array");
   }
   for (const doc of docs) {
     if (!doc || typeof doc !== "object") {
@@ -149,12 +176,22 @@ function validateDocs(docs) {
     if (hasIntId) {
       validateDocIdInt(doc.doc_id);
     }
-    if (doc.vector !== undefined) {
-      validateFiniteNumbers(doc.vector, "Document vector");
+    if (!Array.isArray(doc.vector) || doc.vector.length === 0) {
+      throw new TypeError("Each document requires a non-empty vector");
     }
+    validateFiniteNumbers(doc.vector, "Document vector");
     validateSparsePair(doc.sparse_indices, doc.sparse_values);
     if (doc.database !== undefined && doc.database !== "") {
       escDatabase(doc.database);
+    }
+    if (doc.date !== undefined) {
+      checkIntInRange(doc.date, "date", 0, 65535);
+    }
+    if (doc.category !== undefined) {
+      checkIntInRange(doc.category, "category", 0, 65535);
+    }
+    if (doc.no_ttl !== undefined) {
+      checkBoolean(doc.no_ttl, "no_ttl");
     }
   }
 }
@@ -194,6 +231,44 @@ function validateSearchQuery(req) {
       throw new TypeError("min_score must be a finite number");
     }
   }
+  if (req.k !== undefined) {
+    checkIntInRange(req.k, "k", 1, 1000);
+  }
+  if (req.offset !== undefined) {
+    checkIntInRange(req.offset, "offset", 0, 10000);
+  }
+  if (req.rerank_pool !== undefined) {
+    checkIntInRange(req.rerank_pool, "rerank_pool", 0);
+  }
+  if (req.nprobe !== undefined) {
+    checkIntInRange(req.nprobe, "nprobe", 0);
+  }
+  if (req.skip_meta !== undefined) {
+    checkBoolean(req.skip_meta, "skip_meta");
+  }
+  if (req.min_date !== undefined) {
+    checkIntInRange(req.min_date, "min_date", 0, 65535);
+  }
+  if (req.max_date !== undefined) {
+    checkIntInRange(req.max_date, "max_date", 0, 65535);
+  }
+  if (req.category !== undefined) {
+    checkIntInRange(req.category, "category", 0, 65535);
+  }
+  if (req.categories !== undefined) {
+    if (!Array.isArray(req.categories)) {
+      throw new TypeError("categories must be an array of integers");
+    }
+    for (const c of req.categories) {
+      checkIntInRange(c, "categories[]", 0, 65535);
+    }
+  }
+  if (req.min_doc_id !== undefined) {
+    checkIntInRange(req.min_doc_id, "min_doc_id", 0, MAX_DOC_ID);
+  }
+  if (req.max_doc_id !== undefined) {
+    checkIntInRange(req.max_doc_id, "max_doc_id", 0, MAX_DOC_ID);
+  }
   if (req.effort !== undefined) {
     if (
       typeof req.effort !== "number" ||
@@ -229,7 +304,7 @@ function validateBaseUrl(rawBase) {
     throw new TypeError("baseUrl must be a valid http or https URL");
   }
   const cleaned = input.trim().replace(/\/+$/, "");
-  if (/[\x00-\x20\x7f]/.test(cleaned)) {
+  if (/[\x00-\x20\x7f?#\\]/.test(cleaned)) {
     throw new TypeError("baseUrl contains invalid characters");
   }
   let parsed;
@@ -241,10 +316,13 @@ function validateBaseUrl(rawBase) {
   if (
     (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
     !parsed.host ||
+    !parsed.hostname ||
     parsed.username !== "" ||
     parsed.password !== "" ||
     parsed.search !== "" ||
-    parsed.hash !== ""
+    parsed.hash !== "" ||
+    parsed.pathname.split("/").some((s) => s === "." || s === "..") ||
+    /(?:^|\/)\.\.?(?:\/|$)/.test(cleaned.replace(/^https?:\/\/[^/]+/i, ""))
   ) {
     throw new TypeError("baseUrl must use http: or https: scheme with a valid host");
   }
@@ -292,13 +370,17 @@ async function readResponseTextBounded(resp, maxBytes, truncate = false) {
         if (truncate) {
           const remaining = maxBytes - total;
           if (remaining <= 0) {
-            await reader.cancel();
+            try {
+              await reader.cancel();
+            } catch {}
             break;
           }
           if (bytes.byteLength > remaining) {
             chunks.push(bytes.subarray(0, remaining));
             total += remaining;
-            await reader.cancel();
+            try {
+              await reader.cancel();
+            } catch {}
             break;
           }
           chunks.push(bytes);
@@ -306,7 +388,9 @@ async function readResponseTextBounded(resp, maxBytes, truncate = false) {
         } else {
           total += bytes.byteLength;
           if (total > maxBytes) {
-            await reader.cancel();
+            try {
+              await reader.cancel();
+            } catch {}
             throw new MassEngineError(
               resp.status || 200,
               `Response body exceeds maxResponseBytes (${maxBytes})`
@@ -379,6 +463,12 @@ export class MassEngineClient {
     }
     this.maxResponseBytes = maxResponseBytes;
 
+    if (options.fetch !== undefined && typeof options.fetch !== "function") {
+      throw new TypeError("options.fetch must be a function");
+    }
+    if (options.fetch === undefined && typeof globalThis.fetch !== "function") {
+      throw new TypeError("globalThis.fetch is not available; pass options.fetch");
+    }
     this.#fetch = options.fetch || globalThis.fetch.bind(globalThis);
   }
 
@@ -386,7 +476,7 @@ export class MassEngineClient {
     return { baseUrl: this.baseUrl };
   }
 
-  _headers(contentType = "application/json") {
+  #headers(contentType = "application/json") {
     const hdrs = { "User-Agent": USER_AGENT };
     if (contentType) {
       hdrs["Content-Type"] = contentType;
@@ -405,7 +495,7 @@ export class MassEngineClient {
   async #sendRaw(method, path, contentType, body) {
     const init = {
       method,
-      headers: this._headers(contentType),
+      headers: this.#headers(contentType),
       redirect: "error",
       signal: AbortSignal.timeout(this.timeoutMs),
     };
@@ -423,12 +513,12 @@ export class MassEngineClient {
     return resp;
   }
 
-  async _requestJson(method, path, body) {
+  async #requestJson(method, path, body) {
     const resp = await this.#send(
       method,
       path,
       body !== undefined ? "application/json" : null,
-      body !== undefined ? JSON.stringify(body) : undefined
+      body !== undefined ? stringifyStrictJson(body) : undefined
     );
     const text = await readResponseTextBounded(resp, this.maxResponseBytes, false);
     return text ? JSON.parse(text) : null;
@@ -447,17 +537,17 @@ export class MassEngineClient {
     validateDocs(docs);
     const path = escT === "" ? "/v1/ingest" : `/v1/tenants/${escT}/ingest`;
     const body = db ? { database: db, docs } : { docs };
-    return this._requestJson("POST", path, body);
+    return this.#requestJson("POST", path, body);
   }
 
   async search(req) {
     validateSearchQuery(req);
-    return this._requestJson("POST", "/v1/search", req);
+    return this.#requestJson("POST", "/v1/search", req);
   }
 
   async batchSearch(queries, options) {
-    if (!Array.isArray(queries) || queries.length === 0) {
-      throw new TypeError("Batch search queries must be a non-empty array");
+    if (!Array.isArray(queries) || queries.length === 0 || queries.length > MAX_BATCH_SEARCH_SIZE) {
+      throw new TypeError(`Batch search queries length must be between 1 and ${MAX_BATCH_SEARCH_SIZE}`);
     }
     for (const q of queries) {
       validateSearchQuery(q);
@@ -483,17 +573,26 @@ export class MassEngineClient {
     if (database) {
       body.database = database;
     }
-    return this._requestJson("POST", "/v1/search/batch", body);
+    return this.#requestJson("POST", "/v1/search/batch", body);
   }
 
   async getDoc(tenant, id, databaseOption) {
     const db = resolveDatabaseOption(databaseOption);
-    return this._requestJson("GET", this.#docPath(tenant, id, db));
+    return this.#requestJson("GET", this.#docPath(tenant, id, db));
   }
 
   async patchDoc(tenant, id, patch, databaseOption) {
     if (!patch || typeof patch !== "object") {
       throw new TypeError("patch must be an object");
+    }
+    if (patch.date !== undefined) {
+      checkIntInRange(patch.date, "date", 0, 65535);
+    }
+    if (patch.category !== undefined) {
+      checkIntInRange(patch.category, "category", 0, 65535);
+    }
+    if (patch.replace_metadata !== undefined) {
+      checkBoolean(patch.replace_metadata, "replace_metadata");
     }
     const optDb = resolveDatabaseOption(databaseOption);
     const bodyDb = patch.database !== undefined && patch.database !== "" ? patch.database : optDb;
@@ -501,27 +600,27 @@ export class MassEngineClient {
       escDatabase(bodyDb);
     }
     const payload = bodyDb ? { ...patch, database: bodyDb } : patch;
-    return this._requestJson("PATCH", this.#docPath(tenant, id, ""), payload);
+    return this.#requestJson("PATCH", this.#docPath(tenant, id, ""), payload);
   }
 
   async batchGetDocs(tenant, ids, databaseOption) {
     const escT = escOptionalTenant(tenant);
     const db = resolveDatabaseOption(databaseOption);
-    if (!Array.isArray(ids)) {
-      throw new TypeError("ids must be an array");
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_BATCH_GET_SIZE) {
+      throw new TypeError(`ids length must be between 1 and ${MAX_BATCH_GET_SIZE}`);
     }
     for (const id of ids) {
       escDocId(id);
     }
     const path = escT === "" ? "/v1/docs/batch-get" : `/v1/tenants/${escT}/docs/batch-get`;
     const body = db ? { ids, database: db } : { ids };
-    const res = await this._requestJson("POST", path, body);
+    const res = await this.#requestJson("POST", path, body);
     return res?.docs || [];
   }
 
   async deleteDoc(tenant, id, databaseOption) {
     const db = resolveDatabaseOption(databaseOption);
-    return this._requestJson("DELETE", this.#docPath(tenant, id, db));
+    return this.#requestJson("DELETE", this.#docPath(tenant, id, db));
   }
 
   async importTenant(tenant, docs, databaseOption) {
@@ -533,7 +632,7 @@ export class MassEngineClient {
     if (batchSize > 0) {
       path += `${path.includes("?") ? "&" : "?"}batch_size=${batchSize}`;
     }
-    const payload = docs.map((d) => JSON.stringify(d)).join("\n") + "\n";
+    const payload = docs.map((d) => stringifyStrictJson(d)).join("\n") + "\n";
     const resp = await this.#send("POST", path, "application/x-ndjson", payload);
     const text = await readResponseTextBounded(resp, this.maxResponseBytes, false);
     const out = text ? JSON.parse(text) : {};
@@ -557,7 +656,7 @@ export class MassEngineClient {
   async listDatabases(tenant = "") {
     const escT = escOptionalTenant(tenant, true);
     const path = escT === "" ? "/v1/databases" : `/v1/tenants/${escT}/databases`;
-    const res = await this._requestJson("GET", path);
+    const res = await this.#requestJson("GET", path);
     return res?.databases || res?.partitions || [];
   }
 
@@ -573,8 +672,23 @@ export class MassEngineClient {
       throw new TypeError("Database config must be an object");
     }
     escDatabase(dbConfig.database);
+    if (dbConfig.ttl_days !== undefined) {
+      checkIntInRange(dbConfig.ttl_days, "ttl_days", 0, 65535);
+    }
+    if (dbConfig.time_bucket_days !== undefined) {
+      checkIntInRange(dbConfig.time_bucket_days, "time_bucket_days", 0, 3650);
+    }
+    if (dbConfig.num_shards !== undefined) {
+      checkIntInRange(dbConfig.num_shards, "num_shards", 0);
+    }
+    if (dbConfig.rf !== undefined) {
+      checkIntInRange(dbConfig.rf, "rf", 0);
+    }
+    if (dbConfig.append_only !== undefined) {
+      checkBoolean(dbConfig.append_only, "append_only");
+    }
     const path = escT === "" ? "/v1/databases" : `/v1/tenants/${escT}/databases`;
-    const res = await this._requestJson("POST", path, dbConfig);
+    const res = await this.#requestJson("POST", path, dbConfig);
     if (res && typeof res.database === "object" && res.database !== null) {
       return {
         ...res.database,
@@ -589,7 +703,7 @@ export class MassEngineClient {
     const escDb = escDatabase(database);
     const path = escT === "" ? `/v1/databases/${escDb}` : `/v1/tenants/${escT}/databases/${escDb}`;
     try {
-      const res = await this._requestJson("GET", path);
+      const res = await this.#requestJson("GET", path);
       if (res && typeof res.database === "object" && res.database !== null) {
         return { ...res.database, database: res.database.database || database };
       }
@@ -611,12 +725,18 @@ export class MassEngineClient {
     const escT = escOptionalTenant(tenant, true);
     const escDb = escDatabase(database);
     const path = escT === "" ? `/v1/databases/${escDb}` : `/v1/tenants/${escT}/databases/${escDb}`;
-    const res = await this._requestJson("DELETE", path);
+    const res = await this.#requestJson("DELETE", path);
     return Number(res?.docs_deleted || 0);
   }
 
   async createTenantKey(tenant, key = "") {
-    const res = await this._requestJson(
+    if (key !== "") {
+      const validated = validateApiKey(key);
+      if (validated !== key) {
+        throw new TypeError("Custom API key must not contain leading or trailing whitespace");
+      }
+    }
+    const res = await this.#requestJson(
       "POST",
       `/v1/tenants/${escTenant(tenant)}/keys`,
       { key }
@@ -625,7 +745,11 @@ export class MassEngineClient {
   }
 
   async revokeTenantKey(tenant, key) {
-    return this._requestJson(
+    const validated = validateApiKey(key);
+    if (!validated || validated !== key) {
+      throw new TypeError("Valid non-empty API key is required for revocation");
+    }
+    return this.#requestJson(
       "DELETE",
       `/v1/tenants/${escTenant(tenant)}/keys`,
       { key }
@@ -633,7 +757,27 @@ export class MassEngineClient {
   }
 
   async setTenantQuota(tenant, quota) {
-    const res = await this._requestJson(
+    if (!quota || typeof quota !== "object") {
+      throw new TypeError("quota must be an object");
+    }
+    if (quota.max_docs !== undefined) {
+      checkIntInRange(quota.max_docs, "max_docs", 0, Number.MAX_SAFE_INTEGER);
+    }
+    if (quota.max_bytes !== undefined) {
+      checkIntInRange(quota.max_bytes, "max_bytes", 0, Number.MAX_SAFE_INTEGER);
+    }
+    if (quota.burst !== undefined) {
+      checkIntInRange(quota.burst, "burst", 0, Number.MAX_SAFE_INTEGER);
+    }
+    if (quota.max_qps !== undefined) {
+      if (typeof quota.max_qps !== "number" || !Number.isFinite(quota.max_qps) || quota.max_qps < 0) {
+        throw new TypeError("max_qps must be a finite non-negative number");
+      }
+    }
+    if (quota.suspended !== undefined) {
+      checkBoolean(quota.suspended, "suspended");
+    }
+    const res = await this.#requestJson(
       "PUT",
       `/v1/tenants/${escTenant(tenant)}/quota`,
       quota
@@ -642,7 +786,7 @@ export class MassEngineClient {
   }
 
   async getTenantQuota(tenant) {
-    const res = await this._requestJson(
+    const res = await this.#requestJson(
       "GET",
       `/v1/tenants/${escTenant(tenant)}/quota`
     );
@@ -650,29 +794,29 @@ export class MassEngineClient {
   }
 
   async getTenantUsage(tenant) {
-    return this._requestJson(
+    return this.#requestJson(
       "GET",
       `/v1/tenants/${escTenant(tenant)}/usage`
     );
   }
 
   async listUsage() {
-    return this._requestJson("GET", "/v1/usage");
+    return this.#requestJson("GET", "/v1/usage");
   }
 
   async listTenants() {
-    const res = await this._requestJson("GET", "/v1/tenants");
+    const res = await this.#requestJson("GET", "/v1/tenants");
     return res?.tenants || [];
   }
 
   async getTenant(tenant, databaseOption) {
     const db = resolveDatabaseOption(databaseOption);
     const path = appendDatabaseQuery(`/v1/tenants/${escTenant(tenant)}`, db);
-    return this._requestJson("GET", path);
+    return this.#requestJson("GET", path);
   }
 
   async deleteTenant(tenant) {
-    const res = await this._requestJson(
+    const res = await this.#requestJson(
       "DELETE",
       `/v1/tenants/${escTenant(tenant)}`
     );
@@ -680,11 +824,11 @@ export class MassEngineClient {
   }
 
   async flush() {
-    return this._requestJson("POST", "/v1/flush");
+    return this.#requestJson("POST", "/v1/flush");
   }
 
   async compact() {
-    return this._requestJson("POST", "/v1/compact");
+    return this.#requestJson("POST", "/v1/compact");
   }
 
   async ready() {
@@ -706,6 +850,6 @@ export class MassEngineClient {
   }
 
   async health() {
-    return this._requestJson("GET", "/v1/health");
+    return this.#requestJson("GET", "/v1/health");
   }
 }
