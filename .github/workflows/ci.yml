@@ -40,9 +40,18 @@ jobs:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
       - name: Publish to npm
-        if: env.NODE_AUTH_TOKEN != ''
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "Skipping: NPM_TOKEN not configured"
+            exit 0
+          fi
+          TAG_VER="${GITHUB_REF_NAME#v}"
           VER="$(node -p "require('./package.json').version")"
+          MOD_VER="$(node --input-type=module -e "import fs from 'node:fs'; const m=fs.readFileSync('src/index.mjs','utf8').match(/SDK_VERSION\\s*=\\s*\"([^\"]+)\"/); console.log(m?m[1]:'')")"
+          if [ "${TAG_VER}" != "${VER}" ] || [ "${TAG_VER}" != "${MOD_VER}" ]; then
+            echo "Version mismatch: tag=${TAG_VER} package=${VER} module=${MOD_VER}" >&2
+            exit 1
+          fi
           npm view "@massengine/client@${VER}" version >/dev/null 2>&1 || npm publish --access public
