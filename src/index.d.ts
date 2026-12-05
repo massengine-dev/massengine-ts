@@ -7,13 +7,15 @@ export interface MassEngineOptions {
 }
 
 export interface Doc<M = Record<string, unknown>> {
-  id: string;
+  id?: string;
+  doc_id?: number;
   database?: string;
   vector: number[];
   sparse_indices?: number[];
   sparse_values?: number[];
   date?: number;
   category?: number;
+  no_ttl?: boolean;
   metadata?: M;
 }
 
@@ -29,6 +31,7 @@ export interface SearchRequest {
   k: number;
   offset?: number;
   min_score?: number;
+  effort?: number;
   rerank_pool?: number;
   nprobe?: number;
   skip_meta?: boolean;
@@ -67,6 +70,9 @@ export interface DatabaseConfig {
   rf?: number;
   mode?: string;
   data_type?: string;
+  ttl_days?: number;
+  time_bucket_days?: number;
+  append_only?: boolean;
 }
 
 export interface DatabaseInfo {
@@ -79,6 +85,10 @@ export interface DatabaseInfo {
   num_shards?: number;
   rf?: number;
   data_type?: string;
+  int_ids?: boolean;
+  ttl_days?: number;
+  time_bucket_days?: number;
+  append_only?: boolean;
   explicit_shards?: boolean;
   doc_count: number;
   byte_count?: number;
@@ -93,6 +103,10 @@ export interface TenantSummary {
   num_shards?: number;
   rf?: number;
   data_type?: string;
+  int_ids?: boolean;
+  ttl_days?: number;
+  time_bucket_days?: number;
+  append_only?: boolean;
   doc_count: number;
   byte_count?: number;
 }
@@ -148,6 +162,9 @@ export interface UsageReport {
 }
 
 export type DatabaseScopeOption = string | { database?: string };
+export type ImportScopeOption =
+  | string
+  | { database?: string; batchSize?: number; batch_size?: number };
 
 export declare class MassEngineError extends Error {
   statusCode: number;
@@ -176,12 +193,14 @@ export declare class MassEngineClient {
     database?: DatabaseScopeOption
   ): Promise<{
     id: string;
+    doc_id?: number;
     tenant: string;
     database?: string;
     sparse_indices?: number[];
     sparse_values?: number[];
     date?: number;
     category?: number;
+    no_ttl?: boolean;
     metadata?: M;
   }>;
   patchDoc<M = Record<string, unknown>>(
@@ -191,12 +210,14 @@ export declare class MassEngineClient {
     database?: DatabaseScopeOption
   ): Promise<{
     id: string;
+    doc_id?: number;
     tenant?: string;
     database?: string;
     sparse_indices?: number[];
     sparse_values?: number[];
     date?: number;
     category?: number;
+    no_ttl?: boolean;
     degraded?: boolean;
     metadata?: M;
   }>;
@@ -207,12 +228,14 @@ export declare class MassEngineClient {
   ): Promise<
     Array<{
       id: string;
+      doc_id?: number;
       tenant: string;
       database?: string;
       sparse_indices?: number[];
       sparse_values?: number[];
       date?: number;
       category?: number;
+      no_ttl?: boolean;
       metadata?: M;
     }>
   >;
@@ -224,7 +247,7 @@ export declare class MassEngineClient {
   importTenant<M = Record<string, unknown>>(
     tenant: string,
     docs: Doc<M>[],
-    database?: DatabaseScopeOption
+    options?: ImportScopeOption
   ): Promise<number>;
   exportTenant<M = Record<string, unknown>>(tenant?: string, database?: DatabaseScopeOption): Promise<Doc<M>[]>;
   listDatabases(tenant?: string): Promise<DatabaseInfo[]>;

@@ -1,6 +1,6 @@
-const SDK_VERSION = "1.2.0";
+const SDK_VERSION = "1.2.1";
 const USER_AGENT = `massengine-ts/${SDK_VERSION}`;
-const DEFAULT_BASE_URL = "http://localhost:8081";
+const DEFAULT_BASE_URL = "http://localhost:8080";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES = 64 * 1024;
@@ -109,6 +109,27 @@ function validateSparsePair(indices, values) {
   return indices.length > 0;
 }
 
+function validateDocIdInt(docId) {
+  if (typeof docId !== "number" || !Number.isSafeInteger(docId) || docId < 0) {
+    throw new TypeError("doc_id must be a non-negative safe integer");
+  }
+}
+
+function resolveImportOptions(optionOrDb) {
+  const database = resolveDatabaseOption(optionOrDb);
+  let batchSize = 0;
+  if (optionOrDb !== null && typeof optionOrDb === "object") {
+    const rawBatch = optionOrDb.batchSize !== undefined ? optionOrDb.batchSize : optionOrDb.batch_size;
+    if (rawBatch !== undefined) {
+      if (typeof rawBatch !== "number" || !Number.isInteger(rawBatch) || rawBatch < 1 || rawBatch > 4096) {
+        throw new TypeError("batch_size must be an integer between 1 and 4096");
+      }
+      batchSize = rawBatch;
+    }
+  }
+  return { database, batchSize };
+}
+
 function validateDocs(docs) {
   if (!Array.isArray(docs)) {
     throw new TypeError("docs must be an array");
@@ -117,7 +138,17 @@ function validateDocs(docs) {
     if (!doc || typeof doc !== "object") {
       throw new TypeError("Each document must be an object");
     }
-    escDocId(doc.id);
+    const hasStrId = doc.id !== undefined && doc.id !== "";
+    const hasIntId = doc.doc_id !== undefined;
+    if (!hasStrId && !hasIntId) {
+      throw new TypeError("Each document requires a non-empty id or integer doc_id");
+    }
+    if (hasStrId) {
+      escDocId(doc.id);
+    }
+    if (hasIntId) {
+      validateDocIdInt(doc.doc_id);
+    }
     if (doc.vector !== undefined) {
       validateFiniteNumbers(doc.vector, "Document vector");
     }
@@ -161,6 +192,16 @@ function validateSearchQuery(req) {
   if (req.min_score !== undefined) {
     if (typeof req.min_score !== "number" || !Number.isFinite(req.min_score)) {
       throw new TypeError("min_score must be a finite number");
+    }
+  }
+  if (req.effort !== undefined) {
+    if (
+      typeof req.effort !== "number" ||
+      !Number.isInteger(req.effort) ||
+      req.effort < 1 ||
+      req.effort > 100
+    ) {
+      throw new TypeError("effort must be an integer between 1 and 100");
     }
   }
   if (req.tenant !== undefined && req.tenant !== "") {
@@ -485,10 +526,13 @@ export class MassEngineClient {
 
   async importTenant(tenant, docs, databaseOption) {
     const escT = escOptionalTenant(tenant);
-    const db = resolveDatabaseOption(databaseOption);
+    const { database: db, batchSize } = resolveImportOptions(databaseOption);
     validateDocs(docs);
     const basePath = escT === "" ? "/v1/import" : `/v1/tenants/${escT}/import`;
-    const path = appendDatabaseQuery(basePath, db);
+    let path = appendDatabaseQuery(basePath, db);
+    if (batchSize > 0) {
+      path += `${path.includes("?") ? "&" : "?"}batch_size=${batchSize}`;
+    }
     const payload = docs.map((d) => JSON.stringify(d)).join("\n") + "\n";
     const resp = await this.#send("POST", path, "application/x-ndjson", payload);
     const text = await readResponseTextBounded(resp, this.maxResponseBytes, false);

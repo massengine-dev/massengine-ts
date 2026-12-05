@@ -6,17 +6,30 @@ interface ArticleMeta {
 }
 
 async function verifyTypes() {
-  const client = new MassEngineClient({ baseUrl: "http://127.0.0.1:8081", apiKey: "mk_test" });
+  const client = new MassEngineClient({ baseUrl: "http://127.0.0.1:8080", apiKey: "mk_test" });
   const docs: Doc<ArticleMeta>[] = [
     {
       id: "doc-1",
       vector: [1, 0],
+      no_ttl: true,
       metadata: { title: "hello", views: 42 },
     },
+    {
+      doc_id: 99,
+      vector: [0, 1],
+      no_ttl: true,
+    },
   ];
+  await client.createDatabase({
+    database: "articles",
+    data_type: "int8",
+    ttl_days: 30,
+    time_bucket_days: 1,
+    append_only: true,
+  });
   await client.ingest("acme", docs, "articles");
-  await client.importTenant("acme", docs, { database: "articles" });
-  const sr = await client.search<ArticleMeta>({ vector: [1, 0], k: 5 });
+  await client.importTenant("acme", docs, { database: "articles", batchSize: 500 });
+  const sr = await client.search<ArticleMeta>({ vector: [1, 0], k: 5, effort: 50 });
   const title: string | undefined = sr.hits[0]?.metadata?.title;
   await client.patchDoc<ArticleMeta>("acme", "doc-1", { metadata: { title: title || "x", views: 1 } });
 }
