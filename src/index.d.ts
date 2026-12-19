@@ -16,6 +16,7 @@ export interface Doc<M = Record<string, unknown>> {
   date?: number;
   category?: number;
   no_ttl?: boolean;
+  ttl_days?: number;
   metadata?: M;
 }
 
@@ -60,6 +61,8 @@ export interface PatchRequest<M = Record<string, unknown>> {
   database?: string;
   date?: number;
   category?: number;
+  ttl_days?: number;
+  no_ttl?: boolean;
   metadata?: M;
   replace_metadata?: boolean;
 }
@@ -72,6 +75,7 @@ export interface DatabaseConfig {
   data_type?: string;
   ttl_days?: number;
   time_bucket_days?: number;
+  hot_days?: number;
   append_only?: boolean;
 }
 
@@ -88,7 +92,10 @@ export interface DatabaseInfo {
   int_ids?: boolean;
   ttl_days?: number;
   time_bucket_days?: number;
+  hot_days?: number;
   append_only?: boolean;
+  cold_offloaded?: boolean;
+  cold_bytes?: number;
   explicit_shards?: boolean;
   doc_count: number;
   byte_count?: number;
@@ -106,7 +113,10 @@ export interface TenantSummary {
   int_ids?: boolean;
   ttl_days?: number;
   time_bucket_days?: number;
+  hot_days?: number;
   append_only?: boolean;
+  cold_offloaded?: boolean;
+  cold_bytes?: number;
   doc_count: number;
   byte_count?: number;
 }
@@ -201,6 +211,7 @@ export declare class MassEngineClient {
     date?: number;
     category?: number;
     no_ttl?: boolean;
+    ttl_days?: number;
     metadata?: M;
   }>;
   patchDoc<M = Record<string, unknown>>(
@@ -218,6 +229,7 @@ export declare class MassEngineClient {
     date?: number;
     category?: number;
     no_ttl?: boolean;
+    ttl_days?: number;
     degraded?: boolean;
     metadata?: M;
   }>;
@@ -236,6 +248,7 @@ export declare class MassEngineClient {
       date?: number;
       category?: number;
       no_ttl?: boolean;
+      ttl_days?: number;
       metadata?: M;
     }>
   >;

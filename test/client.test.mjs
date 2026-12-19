@@ -15,7 +15,7 @@ test("MassEngineClient self-contained lifecycle and User-Agent", async () => {
   const pkg = JSON.parse(
     fs.readFileSync(path.join(__dirname, "../package.json"), "utf8")
   );
-  assert.equal(pkg.version, "1.2.2");
+  assert.equal(pkg.version, "1.3.0");
 
   const server = http.createServer(async (req, res) => {
     seenUserAgent = req.headers["user-agent"] || "";
@@ -117,7 +117,7 @@ test("MassEngineClient self-contained lifecycle and User-Agent", async () => {
 
     const h = await admin.health();
     assert.equal(h.status, "ok");
-    assert.equal(seenUserAgent, "massengine-ts/1.2.2");
+    assert.equal(seenUserAgent, "massengine-ts/1.3.0");
 
     const quota = await admin.setTenantQuota("acme", {
       plan: "pro",
@@ -925,6 +925,22 @@ test("v1.2.1 API parity: default baseUrl, TTL database config, doc_id/no_ttl, ef
     );
     await assert.rejects(
       () => cli.createDatabase("acme", { database: "d", time_bucket_days: 3651 }),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.createDatabase("acme", { database: "d", hot_days: 70000 }),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.ingest("acme", [{ id: "bad", vector: [1, 0], no_ttl: true, ttl_days: 30 }]),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.ingest("acme", [{ id: "bad", vector: [1, 0], ttl_days: 70000 }]),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.patchDoc("acme", "d1", { no_ttl: true, ttl_days: 30 }),
       TypeError
     );
     await assert.rejects(

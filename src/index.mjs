@@ -1,4 +1,4 @@
-const SDK_VERSION = "1.2.2";
+const SDK_VERSION = "1.3.0";
 const USER_AGENT = `massengine-ts/${SDK_VERSION}`;
 const DEFAULT_BASE_URL = "http://localhost:8080";
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -192,6 +192,12 @@ function validateDocs(docs) {
     }
     if (doc.no_ttl !== undefined) {
       checkBoolean(doc.no_ttl, "no_ttl");
+    }
+    if (doc.ttl_days !== undefined) {
+      checkIntInRange(doc.ttl_days, "ttl_days", 0, 65535);
+    }
+    if (doc.no_ttl === true && doc.ttl_days !== undefined && doc.ttl_days > 0) {
+      throw new TypeError("cannot specify both no_ttl and ttl_days > 0");
     }
   }
 }
@@ -591,6 +597,15 @@ export class MassEngineClient {
     if (patch.category !== undefined) {
       checkIntInRange(patch.category, "category", 0, 65535);
     }
+    if (patch.no_ttl !== undefined) {
+      checkBoolean(patch.no_ttl, "no_ttl");
+    }
+    if (patch.ttl_days !== undefined) {
+      checkIntInRange(patch.ttl_days, "ttl_days", 0, 65535);
+    }
+    if (patch.no_ttl === true && patch.ttl_days !== undefined && patch.ttl_days > 0) {
+      throw new TypeError("cannot specify both no_ttl and ttl_days > 0");
+    }
     if (patch.replace_metadata !== undefined) {
       checkBoolean(patch.replace_metadata, "replace_metadata");
     }
@@ -677,6 +692,9 @@ export class MassEngineClient {
     }
     if (dbConfig.time_bucket_days !== undefined) {
       checkIntInRange(dbConfig.time_bucket_days, "time_bucket_days", 0, 3650);
+    }
+    if (dbConfig.hot_days !== undefined) {
+      checkIntInRange(dbConfig.hot_days, "hot_days", 0, 65535);
     }
     if (dbConfig.num_shards !== undefined) {
       checkIntInRange(dbConfig.num_shards, "num_shards", 0);
