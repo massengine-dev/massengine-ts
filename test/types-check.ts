@@ -17,7 +17,7 @@ async function verifyTypes() {
     {
       doc_id: 99,
       vector: [0, 1],
-      no_ttl: true,
+      ttl_days: 365,
     },
   ];
   await client.createDatabase({
@@ -25,13 +25,14 @@ async function verifyTypes() {
     data_type: "int8",
     ttl_days: 30,
     time_bucket_days: 1,
+    hot_days: 2,
     append_only: true,
   });
   await client.ingest("acme", docs, "articles");
   await client.importTenant("acme", docs, { database: "articles", batchSize: 500 });
   const sr = await client.search<ArticleMeta>({ vector: [1, 0], k: 5, effort: 50 });
   const title: string | undefined = sr.hits[0]?.metadata?.title;
-  await client.patchDoc<ArticleMeta>("acme", "doc-1", { metadata: { title: title || "x", views: 1 } });
+  await client.patchDoc<ArticleMeta>("acme", "doc-1", { ttl_days: 90, metadata: { title: title || "x", views: 1 } });
 }
 
 void verifyTypes;
