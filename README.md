@@ -69,10 +69,19 @@ Create isolated databases within a tenant and scope operations using a database 
 ```ts
 await client.createDatabase("", {
   database: "analytics",
-  data_type: "int8",
+  dim: 1024,
+  metric: "cosine",
+  num_shards: 4,
+  rf: 2,
   ttl_days: 30,
-  time_bucket_days: 1,
-  append_only: true,
+  hot_days: 7,
+});
+
+// Permanent archival database (never expires regardless of cluster default TTL):
+await client.createDatabase("", {
+  database: "archive",
+  dim: 1024,
+  no_ttl: true,
 });
 
 await client.ingest("", [{ id: "event-1", vector: [0.1, 0.2, 0.3, 0.4] }], "analytics");

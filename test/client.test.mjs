@@ -15,7 +15,7 @@ test("MassEngineClient self-contained lifecycle and User-Agent", async () => {
   const pkg = JSON.parse(
     fs.readFileSync(path.join(__dirname, "../package.json"), "utf8")
   );
-  assert.equal(pkg.version, "1.3.0");
+  assert.equal(pkg.version, "1.4.0");
 
   const server = http.createServer(async (req, res) => {
     seenUserAgent = req.headers["user-agent"] || "";
@@ -117,7 +117,7 @@ test("MassEngineClient self-contained lifecycle and User-Agent", async () => {
 
     const h = await admin.health();
     assert.equal(h.status, "ok");
-    assert.equal(seenUserAgent, "massengine-ts/1.3.0");
+    assert.equal(seenUserAgent, "massengine-ts/1.4.0");
 
     const quota = await admin.setTenantQuota("acme", {
       plan: "pro",
@@ -971,6 +971,112 @@ test("v1.2.1 API parity: default baseUrl, TTL database config, doc_id/no_ttl, ef
       () => cli.revokeTenantKey("acme", ""),
       TypeError
     );
+  } finally {
+    server.close();
+  }
+});
+
+test("MassEngineClient v1.4.0 dim, no_ttl, precision, text patch, and exportTenantStream", async () => {
+  let lastDbBody = null;
+  let lastSearchBody = null;
+  let lastPatchBody = null;
+
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks).toString("utf8");
+
+    if (req.method === "POST" && req.url?.endsWith("/databases")) {
+      lastDbBody = JSON.parse(raw);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          database: {
+            tenant: "acme",
+            database: "archive",
+            dim: 1024,
+            metric: "cosine",
+            no_ttl: true,
+            ttl_days: 0,
+          },
+        })
+      );
+    }
+    if (req.method === "POST" && req.url === "/v1/search") {
+      lastSearchBody = JSON.parse(raw);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ hits: [] }));
+    }
+    if (req.method === "PATCH") {
+      lastPatchBody = JSON.parse(raw);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ id: "d1" }));
+    }
+    if (req.method === "GET" && req.url?.includes("/export")) {
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"id":"s1","vector":[1,0],"text":"alpha"}\n');
+      return res.end('{"id":"s2","vector":[0,1],"no_ttl":true}\n');
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const cli = new MassEngineClient({ baseUrl, apiKey: "mk_test" });
+    const db = await cli.createDatabase("acme", {
+      database: "archive",
+      dim: 1024,
+      metric: "cosine",
+      no_ttl: true,
+    });
+    assert.equal(db.dim, 1024);
+    assert.equal(db.no_ttl, true);
+    assert.equal(lastDbBody.no_ttl, true);
+
+    await assert.rejects(
+      () => cli.createDatabase("acme", { database: "bad", no_ttl: true, ttl_days: 30 }),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.createDatabase("acme", { database: "bad", dim: 99999 }),
+      TypeError
+    );
+    await assert.rejects(
+      () => cli.createDatabase("acme", { database: "bad", metric: "manhattan" }),
+      TypeError
+    );
+
+    await cli.search({ vector: [1, 0], k: 5, precision: "exact" });
+    assert.equal(lastSearchBody.precision, "exact");
+    await assert.rejects(
+      () => cli.search({ vector: [1, 0], k: 5, precision: "invalid" }),
+      TypeError
+    );
+
+    await cli.patchDoc("acme", "d1", {
+      clear_text: true,
+      sparse_indices: [9],
+      sparse_values: [1.5],
+    });
+    assert.equal(lastPatchBody.text, null);
+    assert.deepEqual(lastPatchBody.sparse_indices, [9]);
+    await assert.rejects(
+      () => cli.patchDoc("acme", "d1", { text: "hi", clear_text: true }),
+      TypeError
+    );
+
+    const tinyCli = new MassEngineClient({ baseUrl, apiKey: "mk_test", maxResponseBytes: 24 });
+    const items = [];
+    for await (const doc of tinyCli.exportTenantStream("acme", "archive")) {
+      items.push(doc);
+    }
+    assert.equal(items.length, 2);
+    assert.equal(items[0].text, "alpha");
+    assert.equal(items[1].no_ttl, true);
   } finally {
     server.close();
   }
