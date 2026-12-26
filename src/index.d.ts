@@ -13,6 +13,7 @@ export interface Doc<M = Record<string, unknown>> {
   vector: number[];
   sparse_indices?: number[];
   sparse_values?: number[];
+  text?: string;
   date?: number;
   category?: number;
   no_ttl?: boolean;
@@ -33,6 +34,7 @@ export interface SearchRequest {
   offset?: number;
   min_score?: number;
   effort?: number;
+  precision?: "turbo" | "balanced" | "high" | "exact";
   rerank_pool?: number;
   nprobe?: number;
   skip_meta?: boolean;
@@ -63,6 +65,10 @@ export interface PatchRequest<M = Record<string, unknown>> {
   category?: number;
   ttl_days?: number;
   no_ttl?: boolean;
+  text?: string | null;
+  clear_text?: boolean;
+  sparse_indices?: number[];
+  sparse_values?: number[];
   metadata?: M;
   replace_metadata?: boolean;
 }
@@ -71,8 +77,11 @@ export interface DatabaseConfig {
   database: string;
   num_shards?: number;
   rf?: number;
+  dim?: number;
+  metric?: string;
   mode?: string;
   data_type?: string;
+  no_ttl?: boolean;
   ttl_days?: number;
   time_bucket_days?: number;
   hot_days?: number;
@@ -88,8 +97,11 @@ export interface DatabaseInfo {
   pinned_shard?: number;
   num_shards?: number;
   rf?: number;
+  dim?: number;
+  metric?: string;
   data_type?: string;
   int_ids?: boolean;
+  no_ttl?: boolean;
   ttl_days?: number;
   time_bucket_days?: number;
   hot_days?: number;
@@ -109,8 +121,11 @@ export interface TenantSummary {
   pinned_shard?: number;
   num_shards?: number;
   rf?: number;
+  dim?: number;
+  metric?: string;
   data_type?: string;
   int_ids?: boolean;
+  no_ttl?: boolean;
   ttl_days?: number;
   time_bucket_days?: number;
   hot_days?: number;
@@ -208,6 +223,7 @@ export declare class MassEngineClient {
     database?: string;
     sparse_indices?: number[];
     sparse_values?: number[];
+    text?: string;
     date?: number;
     category?: number;
     no_ttl?: boolean;
@@ -226,6 +242,7 @@ export declare class MassEngineClient {
     database?: string;
     sparse_indices?: number[];
     sparse_values?: number[];
+    text?: string;
     date?: number;
     category?: number;
     no_ttl?: boolean;
@@ -245,6 +262,7 @@ export declare class MassEngineClient {
       database?: string;
       sparse_indices?: number[];
       sparse_values?: number[];
+      text?: string;
       date?: number;
       category?: number;
       no_ttl?: boolean;
@@ -263,6 +281,10 @@ export declare class MassEngineClient {
     options?: ImportScopeOption
   ): Promise<number>;
   exportTenant<M = Record<string, unknown>>(tenant?: string, database?: DatabaseScopeOption): Promise<Doc<M>[]>;
+  exportTenantStream<M = Record<string, unknown>>(
+    tenant?: string,
+    database?: DatabaseScopeOption
+  ): AsyncGenerator<Doc<M>, void, unknown>;
   listDatabases(tenant?: string): Promise<DatabaseInfo[]>;
   createDatabase(tenant: string, config: DatabaseConfig): Promise<DatabaseInfo>;
   createDatabase(config: DatabaseConfig): Promise<DatabaseInfo>;

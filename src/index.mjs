@@ -1,14 +1,18 @@
-const SDK_VERSION = "1.3.0";
+const SDK_VERSION = "1.4.0";
 const USER_AGENT = `massengine-ts/${SDK_VERSION}`;
 const DEFAULT_BASE_URL = "http://localhost:8080";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+const MAX_STREAM_LINE_BYTES = 16 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES = 64 * 1024;
 const MAX_SPARSE_TERMS = 65536;
+const MAX_VECTOR_DIM = 65536;
 const MAX_DOC_ID = 8796093022206; // (2 ** 43) - 2
 const MAX_COORD_ABS = 1e15;
 const MAX_BATCH_SEARCH_SIZE = 4096;
 const MAX_BATCH_GET_SIZE = 1000;
+const VALID_PRECISIONS = new Set(["turbo", "balanced", "high", "exact"]);
+const VALID_METRICS = new Set(["cosine", "dot", "inner_product", "ip", "l2", "euclidean"]);
 
 function stringifyStrictJson(val) {
   return JSON.stringify(val, (_k, v) => {
@@ -181,6 +185,9 @@ function validateDocs(docs) {
     }
     validateFiniteNumbers(doc.vector, "Document vector");
     validateSparsePair(doc.sparse_indices, doc.sparse_values);
+    if (doc.text !== undefined && typeof doc.text !== "string") {
+      throw new TypeError("text must be a string");
+    }
     if (doc.database !== undefined && doc.database !== "") {
       escDatabase(doc.database);
     }
@@ -283,6 +290,11 @@ function validateSearchQuery(req) {
       req.effort > 100
     ) {
       throw new TypeError("effort must be an integer between 1 and 100");
+    }
+  }
+  if (req.precision !== undefined && req.precision !== "") {
+    if (typeof req.precision !== "string" || !VALID_PRECISIONS.has(req.precision)) {
+      throw new TypeError("precision must be one of turbo, balanced, high, or exact");
     }
   }
   if (req.tenant !== undefined && req.tenant !== "") {
@@ -609,12 +621,29 @@ export class MassEngineClient {
     if (patch.replace_metadata !== undefined) {
       checkBoolean(patch.replace_metadata, "replace_metadata");
     }
+    if (patch.clear_text !== undefined) {
+      checkBoolean(patch.clear_text, "clear_text");
+    }
+    if (patch.clear_text === true && patch.text !== undefined && patch.text !== null) {
+      throw new TypeError("cannot specify both text and clear_text");
+    }
+    if (patch.text !== undefined && patch.text !== null && typeof patch.text !== "string") {
+      throw new TypeError("text must be a string or null");
+    }
+    validateSparsePair(patch.sparse_indices, patch.sparse_values);
     const optDb = resolveDatabaseOption(databaseOption);
     const bodyDb = patch.database !== undefined && patch.database !== "" ? patch.database : optDb;
     if (bodyDb) {
       escDatabase(bodyDb);
     }
-    const payload = bodyDb ? { ...patch, database: bodyDb } : patch;
+    const { clear_text: clearTextFlag, ...restPatch } = patch;
+    const payload = { ...restPatch };
+    if (clearTextFlag === true) {
+      payload.text = null;
+    }
+    if (bodyDb) {
+      payload.database = bodyDb;
+    }
     return this.#requestJson("PATCH", this.#docPath(tenant, id, ""), payload);
   }
 
@@ -654,6 +683,70 @@ export class MassEngineClient {
     return Number(out.imported || 0);
   }
 
+  async *exportTenantStream(tenant = "", databaseOption) {
+    const escT = escOptionalTenant(tenant, true);
+    const db = resolveDatabaseOption(databaseOption);
+    const basePath = escT === "" ? "/v1/export" : `/v1/tenants/${escT}/export`;
+    const path = appendDatabaseQuery(basePath, db);
+    const resp = await this.#send("GET", path, null, undefined);
+    if (resp.body && typeof resp.body.getReader === "function") {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let carry = "";
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          carry += decoder.decode(value, { stream: true });
+          let nl = carry.indexOf("\n");
+          if (nl === -1 && carry.length > MAX_STREAM_LINE_BYTES) {
+            throw new MassEngineError(
+              resp.status || 200,
+              `NDJSON record exceeds maximum line length (${MAX_STREAM_LINE_BYTES})`
+            );
+          }
+          while (nl !== -1) {
+            const line = carry.slice(0, nl).trim();
+            carry = carry.slice(nl + 1);
+            if (line.length > MAX_STREAM_LINE_BYTES) {
+              throw new MassEngineError(
+                resp.status || 200,
+                `NDJSON record exceeds maximum line length (${MAX_STREAM_LINE_BYTES})`
+              );
+            }
+            if (line) {
+              yield JSON.parse(line);
+            }
+            nl = carry.indexOf("\n");
+          }
+        }
+        carry += decoder.decode();
+        const tail = carry.trim();
+        if (tail) {
+          if (tail.length > MAX_STREAM_LINE_BYTES) {
+            throw new MassEngineError(
+              resp.status || 200,
+              `NDJSON record exceeds maximum line length (${MAX_STREAM_LINE_BYTES})`
+            );
+          }
+          yield JSON.parse(tail);
+        }
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {}
+      }
+      return;
+    }
+    const text = await resp.text();
+    for (const rawLine of text.split("\n")) {
+      const line = rawLine.trim();
+      if (line) {
+        yield JSON.parse(line);
+      }
+    }
+  }
+
   async exportTenant(tenant = "", databaseOption) {
     const escT = escOptionalTenant(tenant, true);
     const db = resolveDatabaseOption(databaseOption);
@@ -687,8 +780,25 @@ export class MassEngineClient {
       throw new TypeError("Database config must be an object");
     }
     escDatabase(dbConfig.database);
+    if (dbConfig.no_ttl !== undefined) {
+      checkBoolean(dbConfig.no_ttl, "no_ttl");
+    }
     if (dbConfig.ttl_days !== undefined) {
       checkIntInRange(dbConfig.ttl_days, "ttl_days", 0, 65535);
+    }
+    if (dbConfig.no_ttl === true && dbConfig.ttl_days !== undefined && dbConfig.ttl_days > 0) {
+      throw new TypeError("cannot specify both no_ttl and ttl_days > 0");
+    }
+    if (dbConfig.dim !== undefined) {
+      checkIntInRange(dbConfig.dim, "dim", 0, MAX_VECTOR_DIM);
+    }
+    if (dbConfig.metric !== undefined && dbConfig.metric !== "") {
+      if (
+        typeof dbConfig.metric !== "string" ||
+        !VALID_METRICS.has(dbConfig.metric.trim().toLowerCase())
+      ) {
+        throw new TypeError("metric must be cosine, dot, or l2");
+      }
     }
     if (dbConfig.time_bucket_days !== undefined) {
       checkIntInRange(dbConfig.time_bucket_days, "time_bucket_days", 0, 3650);
