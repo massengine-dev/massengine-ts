@@ -1,4 +1,4 @@
-const SDK_VERSION = "1.4.0";
+const SDK_VERSION = "2.0.0";
 const USER_AGENT = `massengine-ts/${SDK_VERSION}`;
 const DEFAULT_BASE_URL = "http://localhost:8080";
 const DEFAULT_TIMEOUT_MS = 30_000;
